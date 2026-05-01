@@ -659,7 +659,75 @@ Object.values(SFX).forEach(a=>{
   a.preload = a === SFX.music ? 'auto' : 'none';
   try { a.src = bust(a.src); } catch {}
 });
-SFX.music.loop = true; SFX.music.volume = 0.5;
+const MUSIC_TRACKS = [
+  { name:'Digital Mosaic', src:'assets/sounds/Digital Mosaic.mp3' }
+];
+const MUSIC_TECH_KEYS = ['pak','tan','bon','punch'];
+
+function buildSoftLoopMusicEngine(tracks,{targetVolume=0.5,crossfadeSec=2.2,earlySwitchSec=0.2}={}){
+  const safeTracks = tracks.filter(t=>t?.src);
+  const players = [new Audio(), new Audio()];
+  players.forEach(p=>{
+    p.preload='auto';
+    p.volume=0;
+    try{ p.src=bust(safeTracks[0]?.src || ''); }catch{}
+  });
+  let active=0, idx=0, fading=false;
+  const fadeMs = Math.max(300, crossfadeSec*1000);
+  const tickMs = 40;
+
+  function setTrack(player,track){
+    try{ player.src=bust(track.src); }catch{ player.src=track.src; }
+    player.loop=false;
+    player.currentTime=0;
+  }
+
+  function ramp(from,to,ms,done){
+    const start=performance.now(), fromVol=from.volume, toVol=to.volume;
+    function step(now){
+      const k=Math.min(1,(now-start)/ms);
+      from.volume = Math.max(0, fromVol*(1-k));
+      to.volume = Math.min(targetVolume, toVol + (targetVolume-toVol)*k);
+      if(k<1) requestAnimationFrame(step); else done?.();
+    }
+    requestAnimationFrame(step);
+  }
+
+  function scheduleCrossfade(){
+    if(fading) return;
+    const curr = players[active];
+    if(!Number.isFinite(curr.duration) || curr.duration<=0) return;
+    const left = curr.duration - curr.currentTime;
+    if(left > crossfadeSec + earlySwitchSec) return;
+    fading = true;
+    const nextIdx=(idx+1)%safeTracks.length;
+    const next = players[1-active];
+    setTrack(next,safeTracks[nextIdx]);
+    next.volume=0;
+    next.play().catch(()=>{});
+    ramp(curr,next,fadeMs,()=>{
+      curr.pause(); curr.currentTime=0;
+      active=1-active; idx=nextIdx; fading=false;
+    });
+  }
+
+  let watcher=null;
+  return {
+    play(){
+      if(!safeTracks.length) return;
+      const curr=players[active];
+      if(!curr.src) setTrack(curr,safeTracks[idx]);
+      curr.volume=targetVolume;
+      curr.play().catch(()=>{});
+      if(watcher) return;
+      watcher=setInterval(scheduleCrossfade,tickMs);
+    },
+    pause(){ players.forEach(p=>p.pause()); if(watcher){clearInterval(watcher); watcher=null;} },
+    setMuted(m){ if(m) this.pause(); else this.play(); }
+  };
+}
+
+const MUSIC_ENGINE = buildSoftLoopMusicEngine(MUSIC_TRACKS,{targetVolume:0.5,crossfadeSec:2.4,earlySwitchSec:0.15});
 try{ SFX.music.load(); }catch{}
 SFX.voice_pak.volume=SFX.voice_tan.volume=SFX.voice_bon.volume=SFX.voice_punch.volume=0.8;
 SFX.demon_pak.volume=SFX.demon_tan.volume=SFX.demon_bon.volume=SFX.demon_punch.volume=0.8;
@@ -689,7 +757,7 @@ let muted=false;
 muteBtn.onclick=()=>{
   muted=!muted;
   muteBtn.textContent=muted?'🔇 Muet':'🔊 Son';
-  if(muted) SFX.music.pause(); else SFX.music.play().catch(()=>{});
+  if(muted) MUSIC_ENGINE.pause(); else MUSIC_ENGINE.play();
 };
 
 /* === Packs voix par skin === */
@@ -699,6 +767,20 @@ const VOICE_PACKS = {
   demon:   { pak:'demon_pak', tan:'demon_tan', bon:'demon_bon', punch:'demon_punch' }
 };
 let currentVoicePack = VOICE_PACKS.default;
+
+function verifyTrackMappingNames(){
+  const table = {
+    default: { pak:'Yah1.wav', tan:'Yah2.wav', bon:'Yah3.wav', punch:'Yah4.wav' },
+    demon:   { pak:'Son1 Demon.wav', tan:'Son2 Demon.wav', bon:'Son3 Demon.wav', punch:'Son4 Demon.wav' },
+    monking: { pak:'Son1 Monking.wav', tan:'Son2 Monking.wav', bon:'Son3 Monking.wav', punch:'Son4 Monking.wav' }
+  };
+  const errors = [];
+  MUSIC_TECH_KEYS.forEach(k=>{
+    if(!table.default[k] || !table.demon[k] || !table.monking[k]) errors.push(`Entrée manquante pour ${k}`);
+  });
+  if(errors.length) console.warn('[Audio Mapping]', errors.join(' | '));
+}
+verifyTrackMappingNames();
 
 /* IMPORTANT: sons du mannequin conservés (technique + voix) */
 function playTechniqueSounds(tech){ playKey(tech); }
@@ -713,7 +795,7 @@ function primeMusicOnce(){
   if(musicPrimed) return;
   musicPrimed = true;
   ensureAudioPool();
-  SFX.music.play().catch(()=>{});
+  MUSIC_ENGINE.play();
   ['pointerdown','mousedown','touchstart','keydown'].forEach(ev=>{
     window.removeEventListener(ev, primeMusicOnce, true);
   });
@@ -1296,7 +1378,7 @@ function startGame(){
   menu.style.display='none';
   ensureAudioPool();
   if(!muted){
-    SFX.music.play().catch(()=>{});
+    MUSIC_ENGINE.play();
   }
   /* mémorise le best au début de la partie pour la popup record */
   runPrevBest = +localStorage.getItem('wcs_best') || best || 0;
